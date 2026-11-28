@@ -85,9 +85,9 @@ export default function CreateSchoolAdminPage() {
   };
 
   return (
-    <div className="max-w-2xl mx-auto">
+    <div className="w-full max-w-3xl mx-auto px-3 sm:px-5 lg:px-0">
 
-      <div className="bg-white border rounded-xl shadow-sm p-6">
+      <div className="bg-white border rounded-xl shadow-sm p-4 sm:p-6 md:p-8">
 
         <h1 className="text-2xl font-bold mb-6">
           Add School Admin
@@ -154,14 +154,14 @@ export default function CreateSchoolAdminPage() {
       {/* Temporary Credentials Dialog */}
       {createdAdmin && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-5"
           role="presentation"
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="admin-created-title"
-            className="bg-white w-full max-w-md rounded-2xl shadow-2xl p-6"
+            className="bg-white w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl shadow-2xl p-5 sm:p-7 md:p-8"
           >
 
             <div className="flex items-center gap-3 mb-5">
