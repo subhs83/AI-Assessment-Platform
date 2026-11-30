@@ -12,9 +12,6 @@ import {
 export default function AIFileSection({
   file,
   setFile,
-  language,
-  setLanguage,
-  ocrLanguages,
 }) {
   const fileInputRef = useRef(null);
 
@@ -54,42 +51,7 @@ export default function AIFileSection({
 
       </div>
 
-      {/* Document Language */}
-      <div className="mb-5">
-
-        <div className="mb-1 flex items-center gap-2">
-
-          <Languages className="h-4 w-4 text-indigo-600" />
-
-          <label className="font-medium">
-            Document Language
-          </label>
-
-        </div>
-
-        <p className="mb-2 text-xs text-gray-500">
-          Choose the language used in the uploaded document.
-          This language will be used for question generation.
-        </p>
-
-        <select
-          className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100"
-          value={language}
-          onChange={(e) =>
-            setLanguage(e.target.value)
-          }
-        >
-          {ocrLanguages.map((lang) => (
-            <option
-              key={lang.value}
-              value={lang.value}
-            >
-              {lang.label}
-            </option>
-          ))}
-        </select>
-
-      </div>
+      
 
       {/* Upload */}
       <div className="mb-5 rounded-2xl border-2 border-dashed border-green-300 bg-gradient-to-br from-blue-40 to-white p-4 text-center transition hover:border-green-500 hover:bg-indigo-50/70">

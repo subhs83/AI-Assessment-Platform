@@ -18,17 +18,19 @@ import {
   Search,
   Scale,
   Settings2,
+  Languages,
 } from "lucide-react";
 
 export default function AIQuestionSettings({
   difficulty,
   setDifficulty,
-
   bloomsLevel,
   setBloomsLevel,
-
   count,
   setCount,
+  language,
+  setLanguage,
+  ocrLanguages,
 }) {
 
   const questionOptions = [
@@ -327,6 +329,43 @@ export default function AIQuestionSettings({
       </div>
 
       <div className="space-y-6 sm:space-y-10">
+        {/* Question Language */}
+          <div>
+
+            <div className="mb-3 flex items-center gap-2">
+
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
+                <Languages size={19} />
+              </div>
+
+              <div>
+                <h3 className="text-sm font-semibold text-slate-800">
+                  Question Language
+                </h3>
+
+                <p className="text-xs text-slate-500">
+                  Choose the language for generated questions.
+                </p>
+              </div>
+
+            </div>
+
+            <select
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 shadow-sm outline-none transition focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100"
+            >
+              {ocrLanguages.map((lang) => (
+                <option
+                  key={lang.value}
+                  value={lang.value}
+                >
+                  {lang.label}
+                </option>
+              ))}
+            </select>
+
+          </div>
 
         <OptionCardGroup
           title="Questions"
