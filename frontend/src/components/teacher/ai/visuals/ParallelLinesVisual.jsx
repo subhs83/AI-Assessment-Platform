@@ -26,7 +26,9 @@ function validateVisual(visual) {
 
   if (transversals.some((t) =>
       !["rising_right", "falling_right"].includes(t.direction) ||
-      !Number.isFinite(t.inclination_deg) || t.inclination_deg < 30 || t.inclination_deg > 75)) return null;
+      !Number.isFinite(t.inclination_deg) ||
+      t.inclination_deg < 15 ||
+      t.inclination_deg > 165)) return null;
   if (expectedCount === 2 && (transversals[0].direction !== transversals[1].direction ||
       Math.abs(transversals[0].inclination_deg - transversals[1].inclination_deg) > 1e-6)) return null;
 
@@ -40,14 +42,25 @@ function validateVisual(visual) {
     const key = `${mark.parallel_line_id}|${mark.transversal_id}|${mark.position}`;
     if (seen.has(key)) return null;
     seen.add(key);
-    if (mark.is_unknown) {
+        if (mark.is_unknown) {
       if (mark.value !== undefined || !mark.label.trim()) return null;
     } else {
-      const acute = t.direction === "rising_right"
-        ? ["upper_right", "lower_left"].includes(mark.position)
-        : ["upper_left", "lower_right"].includes(mark.position);
-      const expected = acute ? t.inclination_deg : 180 - t.inclination_deg;
-      if (!Number.isFinite(mark.value) || Math.abs(mark.value - expected) > 1e-6) return null;
+      const isNumeric = Number.isFinite(mark.value);
+
+      // Algebraic or symbolic angle labels are allowed without numeric values.
+      if (!isNumeric) {
+        if (!mark.label.trim()) return null;
+      } else {
+        const acute = t.direction === "rising_right"
+          ? ["upper_right", "lower_left"].includes(mark.position)
+          : ["upper_left", "lower_right"].includes(mark.position);
+
+        const expected = acute
+          ? t.inclination_deg
+          : 180 - t.inclination_deg;
+
+        if (Math.abs(mark.value - expected) > 1e-6) return null;
+      }
     }
   }
   if (marks.filter((mark) => mark.is_unknown).length > 1) return null;
@@ -177,7 +190,11 @@ export default function ParallelLinesVisual({ visual }) {
     const distance = radius + fontSize * 1.65;
     labels.push({ id: `label-${mark.id}`,
       // Known values are authoritative; do not repeat an LLM-provided label.
-      text: mark.label,
+      text: mark.label?.trim()
+        ? mark.label
+        : Number.isFinite(mark.value)
+          ? `$${mark.value}^\\circ$`
+          : "",
       x: vertex.x + distance * Math.cos(middle),
       y: vertex.y + distance * Math.sin(middle), color: "#9e180e" });
   });
