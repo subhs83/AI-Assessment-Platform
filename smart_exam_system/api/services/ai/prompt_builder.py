@@ -4284,6 +4284,61 @@ Optics contract notes:
 '''.strip()
 
 
+# 6A. SUBJECT-SPECIFIC TAXONOMY AND EXAMPLES
+# Preserve the original content; select only the relevant sections per subject.
+
+# Split taxonomy
+_math_taxonomy, _physics_and_chemistry_taxonomy = (
+    VISUAL_TAXONOMY.split("3. PHYSICS TAXONOMY", 1)
+)
+
+_physics_taxonomy, _chemistry_taxonomy = (
+    ("3. PHYSICS TAXONOMY" + _physics_and_chemistry_taxonomy)
+    .split("7. CHEMISTRY TAXONOMY", 1)
+)
+
+MATH_TAXONOMY = _math_taxonomy.strip()
+PHYSICS_TAXONOMY = _physics_taxonomy.strip()
+CHEMISTRY_TAXONOMY = (
+    "7. CHEMISTRY TAXONOMY" + _chemistry_taxonomy
+).strip()
+
+
+# Split visual examples
+_math_examples, _physics_and_chemistry_examples = (
+    VISUAL_EXAMPLES.split("--- physics /", 1)
+)
+
+_physics_examples, _chemistry_examples = (
+    ("--- physics /" + _physics_and_chemistry_examples)
+    .split("--- chemistry /", 1)
+)
+
+MATH_VISUAL_EXAMPLES = _math_examples.strip()
+PHYSICS_VISUAL_EXAMPLES = _physics_examples.strip()
+CHEMISTRY_VISUAL_EXAMPLES = (
+    "--- chemistry /" + _chemistry_examples
+).strip()
+
+# Text-only output contract for English, SST, Computer, GK, Biology, etc.
+TEXT_ONLY_OUTPUT_CONTRACT = r'''
+# OUTPUT CONTRACT — TEXT-ONLY QUESTIONS
+Return one valid JSON object with a data array containing exactly the requested
+number of questions. No Markdown fences, comments, trailing text or extra questions.
+
+Each question must contain:
+question_text, option_a, option_b, option_c, option_d,
+correct_answer, explanation, visual_required and visual_type.
+
+For EVERY question:
+- visual_required must be false.
+- visual_type must be null.
+- Do not include a visual field or any figure, diagram, chart, graph or image payload.
+
+Example:
+{"data":[{"question_text":"What is the capital of India?","option_a":"Mumbai","option_b":"New Delhi","option_c":"Kolkata","option_d":"Chennai","correct_answer":"B","explanation":"New Delhi is the capital of India.","visual_required":false,"visual_type":null}]}
+'''.strip()
+
 # 7. OUTPUT: JSON envelope/serialization rules live only here.
 OUTPUT_CONTRACT = r'''
 # OUTPUT CONTRACT
@@ -4316,6 +4371,22 @@ Content:
 """
 
 
+def normalize_subject(subject: str) -> str:
+    subject = (subject or "others").strip().lower()
+
+    aliases = {
+        "math": "mathematics",
+        "maths": "mathematics",
+        "mathematics": "mathematics",
+        "physics": "physics",
+        "chemistry": "chemistry",
+        "others": "others",
+        "other": "others",
+    }
+
+    return aliases.get(subject, "others")
+
+
 def build_question_prompt(
     *,
     content: str,
@@ -4323,49 +4394,77 @@ def build_question_prompt(
     difficulty: str,
     blooms_level: str,
     question_count: int,
+    subject: str = "others",
 ) -> str:
-    """Place shared instructions before request-specific content."""
+    """Build a subject-specific question-generation prompt."""
+
+    subject = normalize_subject(subject)
 
     blooms_instruction = BLOOMS_PROMPTS.get(
-        blooms_level.strip().lower(),
-        BLOOMS_PROMPTS["mixed"],
+        blooms_level.strip().lower(), BLOOMS_PROMPTS["mixed"]
     )
 
-    # FIXED PREFIX: identical across requests using this prompt version.
-    shared_prompt = "\n\n".join((
-        "You are an expert educational assessment question generator.",
-        GENERAL_RULES,
-        SHARED_VISUAL_RULES,
-        VISUAL_TAXONOMY,
-        GEOMETRY_RULES,
-        SOLID_RULES,
-        DATA_RULES,
-        INTEGRAL_RULES,
-        PHYSICS_RULES,
-        CHEMISTRY_RULES,
-        FRACTION_RULES,
-        COMPOSITE_RULES,
-        SYMMETRY_RULES,
-        MAPPING_RULES,
-        TRIGONOMETRY_RULES,
-        CONIC_RULES,
-        PARALLEL_LINES_RULES,
-        VISUAL_EXAMPLES,
-        OUTPUT_CONTRACT,
-    ))
-
-    # VARIABLE SUFFIX: teacher settings and source belong last.
     request = (
-        "# CURRENT REQUEST\n"
+        "You are an expert educational assessment question generator.\n"
+        f"SUBJECT: {subject.upper()}\n"
         f"LANGUAGE: {language}\n"
         f"DIFFICULTY: {difficulty}\n"
-        f"BLOOM LEVEL: {blooms_level}\n"
-        f"{blooms_instruction}\n"
+        f"BLOOM LEVEL: {blooms_level}\n{blooms_instruction}\n"
         f"QUESTION COUNT: {question_count}"
     )
 
-    return "\n\n".join((
-        shared_prompt,
+    prompt_parts = [
         request,
-        "# SOURCE CONTENT\n" + (content or ""),
-    ))
+        GENERAL_RULES,
+    ]
+
+    if subject == "mathematics":
+        prompt_parts.extend([
+            SHARED_VISUAL_RULES,
+            MATH_TAXONOMY,
+            GEOMETRY_RULES,
+            SOLID_RULES,
+            DATA_RULES,
+            INTEGRAL_RULES,
+            FRACTION_RULES,
+            COMPOSITE_RULES,
+            SYMMETRY_RULES,
+            MAPPING_RULES,
+            TRIGONOMETRY_RULES,
+            CONIC_RULES,
+            PARALLEL_LINES_RULES,
+            MATH_VISUAL_EXAMPLES,
+            OUTPUT_CONTRACT,
+        ])
+
+    elif subject == "physics":
+        prompt_parts.extend([
+            SHARED_VISUAL_RULES,
+            PHYSICS_TAXONOMY,
+            PHYSICS_RULES,
+            PHYSICS_VISUAL_EXAMPLES,
+            OUTPUT_CONTRACT,
+        ])
+
+    elif subject == "chemistry":
+        prompt_parts.extend([
+            SHARED_VISUAL_RULES,
+            CHEMISTRY_TAXONOMY,
+            CHEMISTRY_RULES,
+            CHEMISTRY_VISUAL_EXAMPLES,
+            OUTPUT_CONTRACT,
+        ])
+
+    else:
+        prompt_parts.extend([
+            "TEXT-ONLY MODE: Generate ordinary educational questions. "
+            "Do not create or request figures, diagrams, charts, graphs or images. "
+            "All questions must have visual_required=false and visual_type=null.",
+            TEXT_ONLY_OUTPUT_CONTRACT,
+        ])
+
+    prompt_parts.extend([
+        "# SOURCE CONTENT\n" + content,
+    ])
+
+    return "\n\n".join(prompt_parts)

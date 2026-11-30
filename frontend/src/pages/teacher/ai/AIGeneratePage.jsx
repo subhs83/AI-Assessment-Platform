@@ -52,6 +52,9 @@ export default function AIGeneratePage() {
   const [file, setFile] = useState(null);
 
   const [language, setLanguage] = useState("english");
+  const [subject, setSubject] = useState(
+  location.state?.subject || "mathematics"
+);
 
   const fetchSubscriptionSummary = useSchoolStore(
     (s) => s.fetchSubscriptionSummary
@@ -128,10 +131,7 @@ export default function AIGeneratePage() {
       // ------------------------------------------------
 
       if (hasTopic) {
-        formData.append(
-          "topic",
-          topic.trim()
-        );
+        formData.append("topic", topic.trim());
       }
 
       // ------------------------------------------------
@@ -139,35 +139,22 @@ export default function AIGeneratePage() {
       // ------------------------------------------------
 
       if (hasFile) {
-        formData.append(
-          "file",
-          file
-        );
+        formData.append( "file", file );
       }
 
       // ------------------------------------------------
       // Generation settings
       // ------------------------------------------------
 
-      formData.append(
-        "difficulty",
-        difficulty
-      );
+      formData.append("difficulty", difficulty);
 
-      formData.append(
-        "blooms_level",
-        bloomsLevel
-      );
+      formData.append("blooms_level", bloomsLevel);
 
-      formData.append(
-        "question_count",
-        count
-      );
+      formData.append("question_count", count);
 
-      formData.append(
-        "language",
-        language
-      );
+      formData.append("language", language);
+
+      formData.append("subject", subject);
 
       // ------------------------------------------------
       // Generate
@@ -279,6 +266,32 @@ export default function AIGeneratePage() {
             ) : null
           }
         />
+        {/* Subject Selection */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 mb-5">
+            <label
+              htmlFor="ai-subject"
+              className="block text-sm font-semibold text-slate-700 mb-2"
+            >
+              Select Subject
+            </label>
+
+            <select
+              id="ai-subject"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+            >
+              <option value="mathematics">Mathematics</option>
+              <option value="physics">Physics</option>
+              <option value="chemistry">Chemistry</option>
+              <option value="others">Others</option>
+            </select>
+
+            <p className="text-xs text-slate-500 mt-2">
+              Select Mathematics, Physics or Chemistry for subject-specific figure generation. Choose Others for text-based subjects such as English, SST, Computer and GK.
+            </p>
+          </div>
+
 
         {/* Topic Section */}
         <AITopicSection

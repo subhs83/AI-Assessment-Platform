@@ -69,10 +69,8 @@ def generate_ai_questions_controller(
 
     difficulty = data.get("difficulty", "medium")
     blooms_level = data.get("blooms_level", "mixed")
-    language = data.get(
-        "language",
-        Config.DEFAULT_OCR_LANGUAGE,
-    )
+    language = data.get("language", Config.DEFAULT_OCR_LANGUAGE)
+    subject = data.get("subject", "others")
 
     # Accept JSON integers and form-data strings.
     # Reject booleans, floats, missing values, and nonpositive counts.
@@ -128,6 +126,7 @@ def generate_ai_questions_controller(
             blooms_level=blooms_level,
             question_count=question_count,
             language=language,
+            subject=subject,
         )
 
     except Exception:

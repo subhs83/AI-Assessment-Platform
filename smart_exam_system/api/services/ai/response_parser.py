@@ -589,6 +589,37 @@ def _validate_reflection_candidates(question):
 
     return None
 
+def _enforce_text_only_questions(questions, subject):
+    """Remove visual payloads when the selected subject is text-only."""
+
+    if subject is None:
+        return
+
+    normalized = str(subject).strip().lower()
+
+    aliases = {
+        "math": "mathematics",
+        "maths": "mathematics",
+        "other": "others",
+    }
+
+    normalized = aliases.get(normalized, normalized)
+
+    if normalized in ("mathematics", "physics", "chemistry"):
+        return
+
+    if not isinstance(questions, list):
+        return
+
+    for question in questions:
+        if not isinstance(question, dict):
+            continue
+
+        question["visual_required"] = False
+        question["visual_type"] = None
+        question.pop("visual", None)
+
+
 def _validate_questions(questions, expected_count):
     if not isinstance(questions, list) or not questions:
         return "Invalid format: expected a non-empty 'data' list"
@@ -642,7 +673,7 @@ def _validate_questions(questions, expected_count):
     return None
 
 
-def parse_ai_response(response_text, expected_count=None):
+def parse_ai_response(response_text, expected_count=None, subject=None):
     """Return the existing success/data or success/message/raw response shape.
 
     Pass the requested question count to enforce it. Existing one-argument
@@ -666,7 +697,11 @@ def parse_ai_response(response_text, expected_count=None):
         if not isinstance(data, dict):
             error = "Invalid format: expected JSON object"
         else:
-            error = _validate_questions(data.get("data"), expected_count)
+            questions = data.get("data")
+
+            _enforce_text_only_questions(questions, subject)
+
+            error = _validate_questions(questions, expected_count)
         if error:
             return {"success": False, "message": error, "raw": response_text}
         return {"success": True, "data": data["data"]}
@@ -681,11 +716,12 @@ def parse_ai_response(response_text, expected_count=None):
         return {"success": False, "message": "Failed to parse AI response", "raw": response_text}
 
         
-def inspect_ai_response(response_text, expected_count):
+def inspect_ai_response(response_text, expected_count, subject=None):
     """Inspect individual questions without accepting a partial batch."""
     result = parse_ai_response(
         response_text,
         expected_count=expected_count,
+        subject=subject,
     )
 
     if result.get("success"):
@@ -746,6 +782,7 @@ def inspect_ai_response(response_text, expected_count):
                 ensure_ascii=False,
             ),
             expected_count=1,
+            subject=subject,
         )
 
         error = checked.get("message", "Validation failed")

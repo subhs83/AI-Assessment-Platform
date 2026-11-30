@@ -48,6 +48,7 @@ def generate_from_gemini(
     blooms_level="mixed",
     question_count=5,
     language="english",
+    subject="others",
 ):
     """
     Generate questions directly using Gemini.
@@ -76,6 +77,7 @@ def generate_from_gemini(
         difficulty=difficulty,
         blooms_level=blooms_level,
         question_count=question_count,
+        subject=subject,
     )
 
     uploaded_file = None
@@ -254,6 +256,7 @@ def generate_from_gemini(
             inspection = inspect_ai_response(
                 response_text,
                 expected_count=len(pending_slots),
+                subject=subject,
             )
 
             failed = []
@@ -292,6 +295,7 @@ def generate_from_gemini(
                 final_check = parse_ai_response(
                     combined,
                     expected_count=question_count,
+                    subject=subject,
                 )
 
                 if not final_check.get("success"):
@@ -373,6 +377,7 @@ def generate_from_gemini(
                 difficulty=difficulty,
                 blooms_level=blooms_level,
                 question_count=len(pending_slots),
+                subject=subject,
             )
 
             retained_summary = [
