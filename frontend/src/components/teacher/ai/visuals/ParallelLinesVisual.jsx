@@ -50,7 +50,7 @@ function validateVisual(visual) {
       if (!Number.isFinite(mark.value) || Math.abs(mark.value - expected) > 1e-6) return null;
     }
   }
-  if (marks.filter((mark) => mark.is_unknown).length !== 1) return null;
+  if (marks.filter((mark) => mark.is_unknown).length > 1) return null;
   return { lines, transversals, marks, orientation };
 }
 
