@@ -487,7 +487,7 @@ RECTANGLE–SEMICIRCLE:
 
 
 
-# 5C. PARALLEL LINES ONLY: never put composite rectangle rules here.
+# 5C. PARALLEL LINES ONLY
 PARALLEL_LINES_RULES = r'''
 # PARALLEL LINES AND TRANSVERSALS
 
@@ -495,68 +495,54 @@ PARALLEL_LINES_RULES = r'''
 - subtype: "single_transversal" | "double_transversal"
 - feature: "find_angle"
 - orientation_deg: optional number from 0 to 179, default 0.
-
-  Rotate the complete construction counterclockwise:
-  0 = horizontal parallel lines, 90 = vertical, others = slanted.
-  Vary orientation across questions; display labels remain upright.
-
-Payload:
 - parallel_lines: 2–3 objects with unique id and label.
 - transversals: 1 for single_transversal, 2 for double_transversal.
-  Each has unique id, label, direction ("rising_right" |
-  "falling_right"), and numeric inclination_deg from 15 to 165.
-- angle_marks: each has unique id, parallel_line_id, transversal_id,
-  position ("upper_left" | "upper_right" | "lower_left" |
-  "lower_right"), label, and boolean is_unknown.
-  Known numerical angles include numeric value in degrees.
-  Algebraic angle expressions may omit value.
-  Unknown angles omit value.
+- Each transversal has unique id, label, direction and inclination_deg.
+- direction: "rising_right" | "falling_right".
+- inclination_deg: acute angle from 15 to 85 degrees.
+- angle_marks must use valid IDs and positions:
+  "upper_left", "upper_right", "lower_left", "lower_right".
 
-GEOMETRY CONSISTENCY — MANDATORY:
-- Construct all angles in the horizontal reference frame BEFORE
-  applying orientation_deg.
-- Angle positions refer to the four sectors around each intersection.
-- inclination_deg is the acute angle between the transversal and
-  the reference parallel lines, and must be between 15 and 165.
-- rising_right:
-  upper_right/lower_left = inclination_deg.
-  upper_left/lower_right = 180 - inclination_deg.
-- falling_right:
-  upper_left/lower_right = inclination_deg.
-  upper_right/lower_left = 180 - inclination_deg.
-- Every known numerical angle value MUST exactly match the angle
-  calculated from its direction, inclination_deg and position.
-- NEVER assign a numerical value that conflicts with this mapping.
-- If a question specifies a numerical angle at a particular position,
-  choose direction and inclination_deg that reproduce that angle.
-- Example: a 70-degree upper-left angle requires falling_right
-  with inclination_deg = 70, OR rising_right with inclination_deg = 110.
-- Before producing JSON, internally verify EVERY numerical angle mark.
-  If any mark is inconsistent, correct the direction, inclination,
-  position or value before returning the result.
+GEOMETRY RULES:
+Construct angles in the horizontal reference frame before rotation.
+For rising_right:
+- upper_right/lower_left = inclination_deg.
+- upper_left/lower_right = 180 - inclination_deg.
+For falling_right:
+- upper_left/lower_right = inclination_deg.
+- upper_right/lower_left = 180 - inclination_deg.
 
-ANGLE LABELS:
-- Preserve the exact mathematical expression supplied for each mark.
-- Examples: "$\\alpha$", "$\\beta$", "$x$",
-  "$(3x-10)^\\circ$", "$(2x+20)^\\circ$".
-- Do not replace algebraic expressions with numerical answers.
-- A known numerical angle may have an empty label; its numeric value
-  must still be provided.
-- Never put the solved answer in the figure.
+Every numerical angle value MUST match its direction, inclination
+and position. Choose the geometry to match the question's given angles;
+never change a given value to fit an incorrect diagram.
+
+ANGLE MARK RULES:
+- Given numerical angle: is_unknown=false; include numeric value.
+- Given algebraic expression: is_unknown=false; omit value.
+- Requested unknown angle: is_unknown=true; omit value.
+- A variable inside a given expression does NOT make that angle unknown.
+- Allow zero or one unknown angle mark.
+- For questions solving x using two given expressions, both marks
+  must have is_unknown=false.
+
+Preserve exact labels, including "$\\\\alpha$", "$\\\\beta$", "$x$",
+"$(3x-10)^\\\\circ$" and "$(2x+20)^\\\\circ$".
+Never replace expressions with solved values or display the answer.
 
 QUESTION CONSISTENCY:
-- question_text must state the main lines are parallel.
+- State that the main parallel lines are parallel.
 - Clearly identify given and queried angles and their positions.
-- For double_transversal, question_text must explicitly state both
-  transversals are parallel.
-- Exactly one angle must have is_unknown=true.
-- Include at least one known angle.
-- Use declared IDs; do not duplicate angle positions at an intersection.
+- Use the correct relationship: corresponding, alternate interior,
+  alternate exterior, vertically opposite or co-interior.
+- For double_transversal, explicitly state both transversals are parallel.
+- Both transversals must have the same direction and inclination.
+- Do not duplicate angle positions at an intersection.
+- Verify all numerical values, labels, relationships, explanation
+  and correct answer before returning JSON.
 
-RENDERING CONTRACT:
-- No coordinates, elements, or relationships.
-- Renderer controls layout and rotation.
-- Do not automatically display inclination_deg.
+RENDERING:
+No coordinates, SVG elements or drawing instructions.
+The frontend controls layout and rotation.
 '''.strip()
 
 # 5D. SYMMETRY: shared contracts and subtype-specific rules.
