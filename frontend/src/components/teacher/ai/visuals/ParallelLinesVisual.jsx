@@ -177,7 +177,7 @@ export default function ParallelLinesVisual({ visual }) {
     const distance = radius + fontSize * 1.65;
     labels.push({ id: `label-${mark.id}`,
       // Known values are authoritative; do not repeat an LLM-provided label.
-      text: mark.is_unknown ? mark.label : `$${mark.value}^\\circ$`,
+      text: mark.label,
       x: vertex.x + distance * Math.cos(middle),
       y: vertex.y + distance * Math.sin(middle), color: "#9e180e" });
   });
