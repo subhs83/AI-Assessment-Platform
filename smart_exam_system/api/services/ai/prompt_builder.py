@@ -486,6 +486,7 @@ RECTANGLE–SEMICIRCLE:
 '''.strip()
 
 
+
 # 5C. PARALLEL LINES ONLY: never put composite rectangle rules here.
 PARALLEL_LINES_RULES = r'''
 # PARALLEL LINES AND TRANSVERSALS
@@ -503,24 +504,59 @@ Payload:
 - parallel_lines: 2–3 objects with unique id and label.
 - transversals: 1 for single_transversal, 2 for double_transversal.
   Each has unique id, label, direction ("rising_right" |
-  "falling_right"), and numeric inclination_deg from 30 to 75.
+  "falling_right"), and numeric inclination_deg from 15 to 165.
 - angle_marks: each has unique id, parallel_line_id, transversal_id,
   position ("upper_left" | "upper_right" | "lower_left" |
   "lower_right"), label, and boolean is_unknown.
-  Known angles include numeric value in degrees; unknowns omit value.
+  Known numerical angles include numeric value in degrees.
+  Algebraic angle expressions may omit value.
+  Unknown angles omit value.
 
-Rules:
-- Build in a horizontal reference frame, then rotate by orientation_deg. parallel_lines order is top to bottom; transversals order is left
-  to right. Angle positions refer to this frame BEFORE rotation.
-- inclination_deg is the acute angle to the reference parallel lines.
-- rising_right: upper_right/lower_left = inclination_deg; upper_left/lower_right = 180 - inclination_deg.
-- falling_right: upper_left/lower_right = inclination_deg; upper_right/lower_left = 180 - inclination_deg.
-- Two transversals must share direction and inclination. question_text must explicitly state both transversals are parallel.
-- question_text must state the main lines are parallel and clearly identify the given and queried angles.
-- Include at least one known angle and exactly one unknown.
+GEOMETRY CONSISTENCY — MANDATORY:
+- Construct all angles in the horizontal reference frame BEFORE
+  applying orientation_deg.
+- Angle positions refer to the four sectors around each intersection.
+- inclination_deg is the acute angle between the transversal and
+  the reference parallel lines, and must be between 15 and 165.
+- rising_right:
+  upper_right/lower_left = inclination_deg.
+  upper_left/lower_right = 180 - inclination_deg.
+- falling_right:
+  upper_left/lower_right = inclination_deg.
+  upper_right/lower_left = 180 - inclination_deg.
+- Every known numerical angle value MUST exactly match the angle
+  calculated from its direction, inclination_deg and position.
+- NEVER assign a numerical value that conflicts with this mapping.
+- If a question specifies a numerical angle at a particular position,
+  choose direction and inclination_deg that reproduce that angle.
+- Example: a 70-degree upper-left angle requires falling_right
+  with inclination_deg = 70, OR rising_right with inclination_deg = 110.
+- Before producing JSON, internally verify EVERY numerical angle mark.
+  If any mark is inconsistent, correct the direction, inclination,
+  position or value before returning the result.
+
+ANGLE LABELS:
+- Preserve the exact mathematical expression supplied for each mark.
+- Examples: "$\\alpha$", "$\\beta$", "$x$",
+  "$(3x-10)^\\circ$", "$(2x+20)^\\circ$".
+- Do not replace algebraic expressions with numerical answers.
+- A known numerical angle may have an empty label; its numeric value
+  must still be provided.
+- Never put the solved answer in the figure.
+
+QUESTION CONSISTENCY:
+- question_text must state the main lines are parallel.
+- Clearly identify given and queried angles and their positions.
+- For double_transversal, question_text must explicitly state both
+  transversals are parallel.
+- Exactly one angle must have is_unknown=true.
+- Include at least one known angle.
 - Use declared IDs; do not duplicate angle positions at an intersection.
-- Do not label solved answers or automatically display inclination_deg.
-- No coordinates, elements, or relationships; renderer controls layout.
+
+RENDERING CONTRACT:
+- No coordinates, elements, or relationships.
+- Renderer controls layout and rotation.
+- Do not automatically display inclination_deg.
 '''.strip()
 
 # 5D. SYMMETRY: shared contracts and subtype-specific rules.
