@@ -3,7 +3,6 @@ import { useRef } from "react";
 
 import {
   FileText,
-  Languages,
   Upload,
   CheckCircle2,
   UploadCloud,
