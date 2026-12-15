@@ -14,23 +14,37 @@ const [toast, setToast] = useState(null);
 const timerRef = useRef(null);
 
 const showToast = (
-message,
-type = "success",
-duration = 3000
+  message,
+  type = "success",
+  duration = 3000
 ) => {
+  if (timerRef.current) {
+    clearTimeout(timerRef.current);
+  }
 
-if (timerRef.current) {
-  clearTimeout(timerRef.current);
-}
+  const id = Date.now();
 
-const id = Date.now();
+  // Always convert the message into renderable text.
+  let safeMessage = message;
 
-setToast({  id,  message,  type,});
+  if (typeof message !== "string") {
+    if (message?.message && typeof message.message === "string") {
+      safeMessage = message.message;
+    } else {
+      safeMessage = "Something went wrong. Please try again.";
+      console.error("Invalid toast message:", message);
+    }
+  }
 
-timerRef.current = setTimeout(() => {
-  setToast(null);
-}, duration);
+  setToast({
+    id,
+    message: safeMessage,
+    type: styles[type] ? type : "info",
+  });
 
+  timerRef.current = setTimeout(() => {
+    setToast(null);
+  }, duration);
 };
 
 const removeToast = () => {

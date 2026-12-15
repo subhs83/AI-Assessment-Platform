@@ -499,7 +499,9 @@ PARALLEL_LINES_RULES = r'''
 - transversals: 1 for single_transversal, 2 for double_transversal.
 - Each transversal has unique id, label, direction and inclination_deg.
 - direction: "rising_right" | "falling_right".
-- inclination_deg: acute angle from 15 to 85 degrees.
+- inclination_deg: MUST be an acute angle from 15 to 85 inclusive.
+- Values below 15 or above 85 are INVALID. Never generate 88, 90,
+  or any value outside this range.
 - angle_marks must use valid IDs and positions:
   "upper_left", "upper_right", "lower_left", "lower_right".
 

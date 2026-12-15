@@ -1,8 +1,10 @@
+
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import API from "../../api/client";
 import { useExamStore } from "../../store/examStore";
 import BrandLoading from "../../components/loading/BrandLoading";
+import { examApi } from "../../api/examApi";
 
 export default function QuizInitPage() {
   const { schoolSlug, quizCode } = useParams();
@@ -18,10 +20,14 @@ export default function QuizInitPage() {
 
     const registerUrl =
       `/school/${schoolSlug}/quiz/${quizCode}/register`;
-    const fetchState = async () => { 
+
+    const fetchState = async () => {
       setError(null);
 
       try {
+        // ------------------------------------------
+        // 1. Read quiz state
+        // ------------------------------------------
         const res = await API.get(
           `/api/student/${schoolSlug}/quiz/${quizCode}/state`
         );
@@ -34,19 +40,49 @@ export default function QuizInitPage() {
           throw new Error("Invalid quiz session response.");
         }
 
-        // Registration required
+        // ------------------------------------------
+        // 2. Registration required
+        // ------------------------------------------
         if (data.state === "register") {
           navigate(registerUrl, { replace: true });
           return;
         }
 
-        // Resume existing attempt
+        // ------------------------------------------
+        // 3. Resume existing attempt
+        // ------------------------------------------
         if (data.state === "quiz") {
           if (!data.attempt_id || !data.total_questions) {
             throw new Error(
               "Incomplete quiz session information."
             );
           }
+
+          // Acquire session before entering the exam.
+          const acquireRes = await examApi.acquireSession(
+            schoolSlug,
+            data.attempt_id
+          );
+
+          if (cancelled) return;
+
+          const sessionData = acquireRes.data?.success
+            ? acquireRes.data
+            : acquireRes.data?.data;
+
+          const sessionToken = sessionData?.session_token;
+
+          if (!sessionToken) {
+            throw new Error(
+              "Unable to establish a secure quiz session."
+            );
+          }
+
+          // Store token before mounting ExamPage.
+          sessionStorage.setItem(
+            `quiz_session_token_${data.attempt_id}`,
+            sessionToken
+          );
 
           useExamStore.getState().reset();
 
@@ -65,7 +101,9 @@ export default function QuizInitPage() {
           return;
         }
 
-        // Show completed result
+        // ------------------------------------------
+        // 4. Completed attempt
+        // ------------------------------------------
         if (data.state === "result") {
           if (!data.attempt_id) {
             throw new Error("Result attempt ID is missing.");
@@ -84,10 +122,12 @@ export default function QuizInitPage() {
       } catch (err) {
         if (cancelled) return;
 
-        console.error("STATE ERROR:", err);
+        console.error("STATE/SESSION ERROR:", err);
 
         setError(
-          "Unable to restore your quiz session. Please check your connection and try again."
+          err.response?.data?.message ||
+          err.message ||
+          "Unable to restore your quiz session. Please try again."
         );
       }
     };
@@ -97,7 +137,13 @@ export default function QuizInitPage() {
     return () => {
       cancelled = true;
     };
-  }, [schoolSlug, quizCode, navigate, initSession, retryKey]);
+  }, [
+    schoolSlug,
+    quizCode,
+    navigate,
+    initSession,
+    retryKey,
+  ]);
 
   if (error) {
     return (

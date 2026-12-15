@@ -1,11 +1,16 @@
+
 import { useEffect } from "react";
 import { useExamStore } from "../store/examStore";
+import { examApi } from "../api/examApi";
 
-export function useExamTimer() {
-  const tick = useExamStore(
-    (state) => state.tick
-  );
+export function useExamTimer(
+  schoolSlug,
+  attemptId,
+  onSessionLost
+) {
+  const tick = useExamStore((state) => state.tick);
 
+  // Existing countdown: preserve the 1-second interval.
   useEffect(() => {
     const interval = setInterval(() => {
       tick();
@@ -13,4 +18,47 @@ export function useExamTimer() {
 
     return () => clearInterval(interval);
   }, [tick]);
+
+  // Server session heartbeat: renew every 30 seconds.
+  useEffect(() => {
+    if (!schoolSlug || !attemptId) return;
+
+    let heartbeatInProgress = false;
+    let stopped = false;
+
+    const sendHeartbeat = async () => {
+      if (heartbeatInProgress || stopped) return;
+
+      heartbeatInProgress = true;
+
+      try {
+        await examApi.heartbeat(schoolSlug, attemptId);
+      } catch (err) {
+        const status = err.response?.status;
+
+        // Session is no longer authorized.
+        if (status === 409 || status === 401 || status === 403) {
+          stopped = true;
+
+          onSessionLost?.(
+            err.response?.data?.message ||
+            "Your quiz session is no longer active. Please restart the quiz."
+          );
+        } else {
+          // Temporary network/server issue.
+          // Retry automatically on the next heartbeat.
+          console.warn("Quiz heartbeat failed:", err.message);
+        }
+      } finally {
+        heartbeatInProgress = false;
+      }
+    };
+
+    const interval = setInterval(sendHeartbeat, 30000);
+
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+    };
+  }, [schoolSlug, attemptId, onSessionLost]);
 }

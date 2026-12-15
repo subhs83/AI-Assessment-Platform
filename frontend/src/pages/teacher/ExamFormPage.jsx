@@ -20,6 +20,7 @@ import { REVIEW_MODE } from "../../constants/examConstants";
 
 const INITIAL_FORM = {
     title: "",
+    subject: "",
     school_class_id: "",
     targets: [],
     duration_minutes: 30,

@@ -1,3 +1,6 @@
+import secrets
+import hashlib
+import hmac
 from flask import session,request,current_app
 from uuid import uuid4
 from sqlalchemy import func
@@ -34,6 +37,8 @@ from smart_exam_system.models.student import StudentRegistrationType
 import logging
 
 logger = logging.getLogger(__name__)
+
+QUIZ_SESSION_LEASE_SECONDS = 90
 
 
 def normalize_text(value, field=None):
@@ -250,7 +255,13 @@ def clear_student_identity(response):
     return response
 
 
-def start_student_attempt(exam_id, school_id, form_data, ip_address=None):
+def start_student_attempt(
+    exam_id,
+    school_id,
+    form_data,
+    ip_address=None,
+    session_token=None,
+):
     # --------------------------------------------------
     # 1. Normalize input
     # --------------------------------------------------
@@ -299,7 +310,7 @@ def start_student_attempt(exam_id, school_id, form_data, ip_address=None):
         }, 403
 
     # --------------------------------------------------
-    # Check existing active attempt
+    # 5. Check existing active attempt
     # --------------------------------------------------
     active_attempt = _find_active_attempt(
         exam.id,
@@ -320,14 +331,25 @@ def start_student_attempt(exam_id, school_id, form_data, ip_address=None):
                 "student_db_id": student.id,
             }
 
+        # Acquire or renew session before resuming.
+        session_result, status_code = _acquire_quiz_session(
+            active_attempt,
+            existing_token=session_token,
+        )
+
+        if not session_result["success"]:
+            return session_result, status_code
+
         return {
             "status": "resumed",
             "attempt_id": active_attempt.id,
             "student_db_id": student.id,
+            "session_token": session_result["session_token"],
+            "session_expires_in": session_result["session_expires_in"],
         }
 
     # --------------------------------------------------
-    # 5. Check existing completed attempt
+    # 6. Check existing completed attempt
     # --------------------------------------------------
     existing_attempt = _find_existing_attempt(
         exam.id,
@@ -342,13 +364,46 @@ def start_student_attempt(exam_id, school_id, form_data, ip_address=None):
         }
 
     # --------------------------------------------------
-    # 6. Create attempt
+    # 7. Create new attempt
     # --------------------------------------------------
-    return _create_attempt(
+    result = _create_attempt(
         exam=exam,
         student_db_id=student.id,
         ip_address=ip_address,
     )
+
+    # Preserve existing error responses and attempt limits.
+    if isinstance(result, tuple):
+        return result
+
+    if not result.get("success"):
+        return result
+
+    # --------------------------------------------------
+    # 8. Acquire session for newly created attempt
+    # --------------------------------------------------
+    new_attempt = db.session.get(
+        AttemptModel,
+        result["attempt_id"],
+    )
+
+    if not new_attempt:
+        return {
+            "success": False,
+            "message": "Unable to load the newly created attempt."
+        }, 500
+
+    session_result, status_code = _acquire_quiz_session(
+        new_attempt,
+    )
+
+    if not session_result["success"]:
+        return session_result, status_code
+
+    result["session_token"] = session_result["session_token"]
+    result["session_expires_in"] = session_result["session_expires_in"]
+
+    return result
 
     
 def _normalize_student_data(form_data):
@@ -708,17 +763,26 @@ def get_student_result(attempt_id):
         "quiz_code": exam.quiz_code,
     }
 
-def start_next_attempt(previous_attempt_id):
 
-    previous_attempt = db.session.get(AttemptModel, previous_attempt_id)
-
+def start_next_attempt(previous_attempt_id, commit=True):
+    previous_attempt = db.session.get(
+        AttemptModel,
+        previous_attempt_id
+    )
 
     if not previous_attempt:
         return {
             "success": False,
             "message": "Attempt not found"
         }, 404
-    
+
+    # Previous attempt must be submitted
+    if not previous_attempt.is_submitted:
+        return {
+            "success": False,
+            "message": "Complete your current quiz before starting another attempt."
+        }, 409
+
     exam = db.session.get(ExamModel, previous_attempt.exam_id)
 
     if not exam:
@@ -727,17 +791,22 @@ def start_next_attempt(previous_attempt_id):
             "message": "Exam not found"
         }, 404
 
-    # ==================================================
-    # FIX 1: GET TRUE LATEST ATTEMPT OF THIS STUDENT
-    # ==================================================
+    # Get the true latest attempt
     latest_attempt = AttemptModel.query.filter(
         AttemptModel.exam_id == exam.id,
         AttemptModel.student_db_id == previous_attempt.student_db_id
-    ).order_by(AttemptModel.attempt_number.desc()).first()
+    ).order_by(
+        AttemptModel.attempt_number.desc()
+    ).first()
 
-    # ==================================================
-    # FIX 2: USE LATEST FOR LIMIT CHECK
-    # ==================================================
+    # Prevent duplicate creation from an older attempt
+    if latest_attempt and latest_attempt.id != previous_attempt.id:
+        return {
+            "success": False,
+            "message": "A newer attempt already exists. Please continue with your latest attempt."
+        }, 409
+
+    # Check attempt limit
     attempt_info = get_attempt_limit_info(
         school_id=exam.school_id,
         exam_uid=exam.exam_uid,
@@ -745,7 +814,7 @@ def start_next_attempt(previous_attempt_id):
     )
 
     allowed_attempts = attempt_info["allowed_attempts"]
-        
+
     if (
         latest_attempt
         and latest_attempt.attempt_number >= allowed_attempts
@@ -755,18 +824,14 @@ def start_next_attempt(previous_attempt_id):
             "message": "Max attempts reached"
         }, 403
 
-    # ==================================================
-    # FIX 3: SAFE NEXT ATTEMPT NUMBER
-    # ==================================================
+    # Calculate next attempt number
     next_attempt_number = (
         latest_attempt.attempt_number + 1
         if latest_attempt
         else 1
     )
 
-    # ==================================================
-    # QUESTIONS RANDOMIZATION (UNCHANGED)
-    # ==================================================
+    # Fetch questions
     questions = QuestionModel.query.filter_by(
         exam_id=exam.id
     ).all()
@@ -777,20 +842,17 @@ def start_next_attempt(previous_attempt_id):
             "message": "No questions available"
         }, 404
 
+    # Preserve existing question randomization
     question_ids = [q.id for q in questions]
     random.shuffle(question_ids)
 
     question_order = json.dumps(question_ids)
 
-    option_order_map = {}
-
-    option_order_map = generate_balanced_option_orders( questions)
-
+    # Preserve existing option randomization
+    option_order_map = generate_balanced_option_orders(questions)
     option_order = json.dumps(option_order_map)
 
-    # ==================================================
-    # FIX 4: CREATE ATTEMPT USING LATEST LOGIC
-    # ==================================================
+    # Create new attempt
     new_attempt = AttemptModel(
         exam_id=previous_attempt.exam_id,
         school_id=previous_attempt.school_id,
@@ -800,7 +862,7 @@ def start_next_attempt(previous_attempt_id):
         start_time=datetime.utcnow(),
         end_time=None,
 
-        attempt_number=next_attempt_number,   # 🔥 FIX HERE
+        attempt_number=next_attempt_number,
 
         question_order=question_order,
         option_order=option_order,
@@ -813,16 +875,27 @@ def start_next_attempt(previous_attempt_id):
     )
 
     db.session.add(new_attempt)
-    db.session.commit()
-    sync_cron_job_status()
+
+    if commit:
+        db.session.commit()
+
+        try:
+            sync_cron_job_status()
+        except Exception:
+            logger.exception(
+                "Cron synchronization failed after creating next attempt"
+            )
+    else:
+        # Assign the new attempt ID without committing.
+        db.session.flush()
 
     return {
         "success": True,
         "attempt_id": new_attempt.id,
         "student_id": previous_attempt.student_db_id,
-        "attempt_number": new_attempt.attempt_number  # (optional: can return new_attempt_number)
+        "attempt_number": new_attempt.attempt_number,
+        "_attempt": new_attempt,
     }
-
 
 
 
@@ -1028,7 +1101,7 @@ def record_violation(attempt_id, reason):
     MAX_VIOLATIONS = 3
 
     if (
-        attempt.violation_count > MAX_VIOLATIONS
+        attempt.violation_count >= MAX_VIOLATIONS
         and not attempt.is_submitted
     ):
         attempt = auto_submit_attempt(
@@ -1235,3 +1308,318 @@ def finalize_expired_attempts(limit=50):
             )
 
     return finalized
+
+
+
+def _acquire_quiz_session(attempt, existing_token=None):
+    """
+    Acquires or renews the active session for a quiz attempt.
+
+    Only one unexpired session can control an attempt.
+    The raw token is returned to the authorized client.
+    Only its SHA-256 hash is stored in the database.
+    """
+
+    try:
+        # Lock the attempt row to prevent simultaneous acquisition.
+        locked_attempt = (
+            AttemptModel.query
+            .filter_by(id=attempt.id)
+            .with_for_update()
+            .first()
+        )
+
+        if not locked_attempt:
+            db.session.rollback()
+            return {
+                "success": False,
+                "message": "Quiz attempt not found."
+            }, 404
+
+        if locked_attempt.is_submitted:
+            db.session.rollback()
+            return {
+                "success": False,
+                "message": "This quiz has already been submitted."
+            }, 409
+
+        now = datetime.utcnow()
+
+        existing_hash = locked_attempt.quiz_session_token_hash
+        lease_expiry = locked_attempt.quiz_session_expires_at
+
+        # An unexpired session already exists.
+        if existing_hash and lease_expiry and lease_expiry > now:
+
+            # Permit renewal only when the supplied token matches.
+            if not existing_token:
+                db.session.rollback()
+                return {
+                    "success": False,
+                    "message": (
+                        "This quiz is currently active in another session. "
+                        "Please close or exit the quiz on your other device "
+                        "before continuing."
+                    )
+                }, 409
+
+            supplied_hash = hashlib.sha256(
+                existing_token.encode("utf-8")
+            ).hexdigest()
+
+            if not hmac.compare_digest(existing_hash, supplied_hash):
+                db.session.rollback()
+                return {
+                    "success": False,
+                    "message": (
+                        "This quiz is currently active in another session. "
+                        "Please close or exit the quiz on your other device "
+                        "before continuing."
+                    )
+                }, 409
+
+            # Same authorized session: renew its lease.
+            token = existing_token
+
+        else:
+            # No active lease, or the previous lease has expired.
+            token = secrets.token_urlsafe(32)
+
+            locked_attempt.quiz_session_token_hash = (
+                hashlib.sha256(token.encode("utf-8")).hexdigest()
+            )
+
+        locked_attempt.quiz_session_expires_at = (
+            now + timedelta(seconds=QUIZ_SESSION_LEASE_SECONDS)
+        )
+
+        db.session.commit()
+
+        return {
+            "success": True,
+            "session_token": token,
+            "session_expires_in": QUIZ_SESSION_LEASE_SECONDS,
+        }, 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to acquire quiz session")
+
+        return {
+            "success": False,
+            "message": "Unable to acquire quiz session. Please try again."
+        }, 500
+
+
+
+def validate_quiz_session(attempt, session_token):
+    """
+    Validates whether the request owns the currently active
+    quiz session for this attempt.
+    """
+
+    if not attempt:
+        return False, "Quiz attempt not found."
+
+    # if attempt.is_submitted:
+    #     return False, "This quiz has already been submitted."
+
+    if not session_token:
+        return False, (
+            "Quiz session is missing. Please reopen the quiz."
+        )
+
+    stored_hash = attempt.quiz_session_token_hash
+    expires_at = attempt.quiz_session_expires_at
+
+    if not stored_hash or not expires_at:
+        return False, (
+            "Your quiz session is no longer active. Please resume the quiz."
+        )
+
+    now = datetime.utcnow()
+
+    if expires_at <= now:
+        return False, (
+            "Your quiz session has expired. Please resume the quiz."
+        )
+
+    supplied_hash = hashlib.sha256(
+        session_token.encode("utf-8")
+    ).hexdigest()
+
+    if not hmac.compare_digest(stored_hash, supplied_hash):
+        return False, (
+            "This quiz is active in another session. "
+            "Please continue from the device currently controlling the quiz."
+        )
+
+    return True, None
+
+
+
+
+def renew_quiz_session(attempt_id, session_token):
+    """
+    Renews the active quiz session lease.
+
+    An expired lease cannot be renewed. The student must
+    acquire a new session through the existing start/resume flow.
+    """
+
+    if not session_token:
+        return {
+            "success": False,
+            "message": "Quiz session token is required."
+        }, 400
+
+    try:
+        attempt = (
+            AttemptModel.query
+            .filter_by(id=attempt_id)
+            .with_for_update()
+            .first()
+        )
+
+        if not attempt:
+            db.session.rollback()
+            return {
+                "success": False,
+                "message": "Quiz attempt not found."
+            }, 404
+
+        # if attempt.is_submitted:
+        #     db.session.rollback()
+        #     return {
+        #         "success": False,
+        #         "message": "This quiz has already been submitted."
+        #     }, 409
+
+        stored_hash = attempt.quiz_session_token_hash
+        expires_at = attempt.quiz_session_expires_at
+
+        supplied_hash = hashlib.sha256(
+            session_token.encode("utf-8")
+        ).hexdigest()
+        logger.warning(
+            "SESSION DEBUG attempt=%s submitted=%s hash_exists=%s "
+            "expiry=%s now=%s expired=%s token_matches=%s",
+            attempt.id,
+            attempt.is_submitted,
+            bool(stored_hash),
+            expires_at,
+            datetime.utcnow(),
+            bool(expires_at and expires_at <= datetime.utcnow()),
+            bool(stored_hash and hmac.compare_digest(stored_hash, supplied_hash))
+        )
+
+        if (
+            not stored_hash
+            or not expires_at
+            or expires_at <= datetime.utcnow()
+            or not hmac.compare_digest(stored_hash, supplied_hash)
+        ):
+            db.session.rollback()
+            return {
+                "success": False,
+                "error": "invalid_quiz_session",
+                "message": (
+                    "Your quiz session is no longer active. "
+                    "Please resume the quiz."
+                )
+            }, 409
+
+        now = datetime.utcnow()
+
+        attempt.quiz_session_expires_at = (
+            now + timedelta(seconds=QUIZ_SESSION_LEASE_SECONDS)
+        )
+
+        db.session.commit()
+
+        return {
+            "success": True,
+            "session_expires_in": QUIZ_SESSION_LEASE_SECONDS,
+        }, 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to renew quiz session")
+
+        return {
+            "success": False,
+            "message": "Unable to renew quiz session."
+        }, 500
+
+
+
+
+def release_quiz_session(attempt_id, session_token):
+    """
+    Releases the active quiz session only when the supplied
+    token matches the current session token.
+
+    A stale device cannot release a newer device's session.
+    """
+
+    if not session_token:
+        return {
+            "success": False,
+            "message": "Quiz session token is required."
+        }, 400
+
+    try:
+        attempt = (
+            AttemptModel.query
+            .filter_by(id=attempt_id)
+            .with_for_update()
+            .first()
+        )
+
+        if not attempt:
+            db.session.rollback()
+            return {
+                "success": False,
+                "message": "Quiz attempt not found."
+            }, 404
+
+        stored_hash = attempt.quiz_session_token_hash
+
+        if not stored_hash:
+            db.session.rollback()
+            return {
+                "success": True,
+                "released": False,
+                "message": "No active quiz session."
+            }, 200
+
+        supplied_hash = hashlib.sha256(
+            session_token.encode("utf-8")
+        ).hexdigest()
+
+        if not hmac.compare_digest(stored_hash, supplied_hash):
+            db.session.rollback()
+            return {
+                "success": False,
+                "error": "invalid_quiz_session",
+                "message": "This session does not own the quiz."
+            }, 409
+
+        attempt.quiz_session_token_hash = None
+        attempt.quiz_session_expires_at = None
+
+        db.session.commit()
+
+        return {
+            "success": True,
+            "released": True,
+        }, 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to release quiz session")
+
+        return {
+            "success": False,
+            "message": "Unable to release quiz session."
+        }, 500

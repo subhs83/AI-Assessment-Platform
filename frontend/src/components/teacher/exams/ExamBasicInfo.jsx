@@ -1,4 +1,4 @@
-import { FileText } from "lucide-react";
+import { FileText, Book } from "lucide-react";
 
 export default function ExamBasicInfo({
   form,
@@ -39,7 +39,33 @@ export default function ExamBasicInfo({
         </div>
 
       </div>
+      <div className="border rounded-lg p-4">
+      <div>
+          <label className="flex items-center gap-2 text-sm font-medium mb-2">
+            <Book size={16} />
+            Subject
+          </label>
 
+          <input
+            type="text"
+            name="subject"
+            value={form.subject || ""}
+            onChange={handleChange}
+            placeholder="e.g. Mathematics, Science, English, SST"
+            required
+            className="
+              w-full
+              border
+              rounded-lg
+              px-3
+              py-2
+              focus:ring-2
+              focus:ring-indigo-500
+            "
+          />
+        </div>
+
+      </div>
       {/* ================= ACADEMIC TARGET ================= */}
 
       {children}

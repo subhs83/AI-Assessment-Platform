@@ -166,20 +166,31 @@ const RegisterPage = () => {
       const attemptId =
         data?.data?.attempt_id || data?.attempt_id;
 
-      if (attemptId) {
+      const sessionToken = data?.data?.session_token;
+
+      if (attemptId && sessionToken) {
+        // Store token separately for each attempt.
+        sessionStorage.setItem(
+          `quiz_session_token_${attemptId}`,
+          sessionToken
+        );
+
         showToast(
           data.status === "resumed"
             ? "Resuming your previous exam..."
             : "Starting exam...",
           "success"
         );
+
         navigate(`/school/${schoolSlug}/attempt/${attemptId}/0`, {
           replace: true,
         });
+
         return;
       }
 
-      showToast("Invalid response from server", "error");
+      showToast(
+        "Unable to establish a secure quiz session. Please try again.", "error");
 
     } catch (err) {
       console.log(err);

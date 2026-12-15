@@ -535,6 +535,7 @@ def create_exam(
     teacher_id,
     school_id,
     title,
+    subject,
     targets,
     duration_minutes,
     marks,
@@ -571,6 +572,7 @@ def create_exam(
 
         exam = ExamModel(
             title=title,
+            subject=subject,
             duration_minutes= duration_minutes,
             marks_per_question=marks,
             negative_marks=negative,
@@ -634,7 +636,11 @@ def extract_exam_form_data(form_data):
         raise ValueError(
             "Exam title is required."
         )
+    subject = (form_data.get("subject") or "").strip()
 
+    if not subject:
+        raise ValueError("Exam subject is required.")
+    
     review_mode = form_data.get(
         "review_mode",
         ReviewMode.QUESTIONS_ONLY.value,
@@ -682,7 +688,7 @@ def extract_exam_form_data(form_data):
 
     return {
         "title": title,
-
+        "subject": subject,
         "targets": targets,
 
         "duration_minutes": int(
@@ -931,7 +937,7 @@ def get_teacher_exam_detail(
     return {
         "exam_uid": exam.exam_uid,
         "title": exam.title,
-
+        "subject": exam.subject,
         "duration_minutes": exam.duration_minutes,
 
         "marks": exam.marks_per_question,
@@ -967,6 +973,7 @@ def update_exam(
     school_id,
     exam_uid,
     title,
+    subject,
     targets,
     duration_minutes,
     marks,
@@ -1009,6 +1016,7 @@ def update_exam(
             return False, "Invalid exam mode."
 
         exam.title = title
+        exam.subject = subject
         exam.duration_minutes = duration_minutes
         exam.marks_per_question = marks
         exam.negative_marks = negative

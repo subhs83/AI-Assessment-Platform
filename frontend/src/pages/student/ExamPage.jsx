@@ -33,6 +33,7 @@ export default function ExamPage() {
   const { schoolSlug, attemptId, index } = useParams();
   const [openPalette, setOpenPalette] = useState(false);
   const [isNavigating, setIsNavigating] = useState(false);
+  const [sessionLost, setSessionLost] = useState("");
   const safeIndex = Number(index ?? 0);
 
   const {
@@ -76,7 +77,7 @@ export default function ExamPage() {
   // HOOKS
   // =====================
   usePalette(schoolSlug, attemptId);
-  useExamTimer();
+  useExamTimer( schoolSlug, attemptId, setSessionLost);
 
   const { submitExam } = useSubmitExam(schoolSlug, attemptId);
 
@@ -106,6 +107,32 @@ export default function ExamPage() {
   const currentSaveStatus =  saveStatusQuestionKey === currentQuestionKey ? saveStatus : "";
 
   const currentSaving =  saveStatusQuestionKey === currentQuestionKey && saving;
+
+    // =====================
+    // SESSION LOST
+    // =====================
+    if (sessionLost) {
+      return (
+        <div
+          role="alert"
+          className="flex min-h-screen items-center justify-center bg-slate-50 p-6"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white p-6 text-center shadow-lg">
+            <h2 className="text-lg font-semibold text-slate-800">
+              Quiz session interrupted
+            </h2>
+
+            <p className="mt-3 text-sm text-slate-600">
+              {sessionLost}
+            </p>
+
+            <p className="mt-4 text-xs text-slate-500">
+              Your saved answers remain associated with this quiz attempt.
+            </p>
+          </div>
+        </div>
+      );
+    }
 
   // =====================
   // INITIAL LOADING ONLY

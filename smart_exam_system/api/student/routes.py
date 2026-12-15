@@ -1,4 +1,7 @@
-
+import hashlib
+import hmac
+RESULT_VIEWER_LEASE_SECONDS = 90
+QUIZ_SESSION_LEASE_SECONDS = 90
 from flask import jsonify, request, session
 from datetime import datetime, timedelta
 from smart_exam_system.api.student import api_student_bp
@@ -9,7 +12,8 @@ from smart_exam_system.models import (
     StudentAnswerModel,
     AttemptModel,
     SchoolModel,
-    ExamModel
+    ExamModel,
+    AttemptResultViewerModel
 )
 from smart_exam_system.models.exam import ReviewMode
 
@@ -36,9 +40,15 @@ from smart_exam_system.api.services.student_service import (
     start_next_attempt,
     clear_student_identity,
     get_attempt_detailed_report,
-    get_academic_structure
+    get_academic_structure,
+    renew_quiz_session,
+    release_quiz_session,
+    validate_quiz_session,
+    _acquire_quiz_session
+)
 
-
+from smart_exam_system.api.services.cronjob_service import (
+    sync_cron_job_status,
 )
 import json
 import logging
@@ -129,6 +139,7 @@ def reset_student():
 
 
 
+
 @api_student_bp.route("/<school_slug>/quiz/<quiz_code>/start", methods=["POST"])
 def start_attempt(school_slug, quiz_code):
 
@@ -165,13 +176,16 @@ def start_attempt(school_slug, quiz_code):
             }), 400
 
         # --------------------------------------------------
-        # 3. Start attempt (service)
+        # 3. Start / resume attempt
         # --------------------------------------------------
+        session_token = request.headers.get("X-Quiz-Session-Token")
+
         result = start_student_attempt(
             exam_id=exam.id,
             school_id=exam.school_id,
             form_data=data,
             ip_address=request.remote_addr,
+            session_token=session_token,
         )
 
         # --------------------------------------------------
@@ -194,6 +208,8 @@ def start_attempt(school_slug, quiz_code):
         # 5. Redirect case
         # --------------------------------------------------
         if result.get("status") == "redirect_result":
+            if not result.get("success", True):
+                return jsonify(result), 400
 
             response = jsonify({
                 "success": True,
@@ -218,6 +234,8 @@ def start_attempt(school_slug, quiz_code):
             "data": {
                 "attempt_id": result.get("attempt_id"),
                 "student_db_id": result.get("student_db_id"),
+                "session_token": result.get("session_token"),
+                "session_expires_in": result.get("session_expires_in"),
             }
         })
 
@@ -238,7 +256,7 @@ def start_attempt(school_slug, quiz_code):
             "state": "error",
             "message": "Server Error",
         }), 500
-    
+
     
 
 @api_student_bp.route("/<school_slug>/attempt/<int:attempt_id>/question/<int:q_index>", methods=["GET"])
@@ -265,6 +283,35 @@ def get_question(school_slug,  attempt_id, q_index):
                 "success": False,
                 "message": "Attempt not found",
                 "data": None,
+                "error": "invalid_attempt"
+            }), 404
+
+        # --------------------------------------------------
+        # Validate school
+        # --------------------------------------------------
+        if attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz or school",
+                "error": "invalid_attempt"
+            }), 404
+
+        # --------------------------------------------------
+        # Lock attempt row
+        # --------------------------------------------------
+        attempt = (
+            db.session.query(AttemptModel)
+            .filter(AttemptModel.id == attempt_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+
+        if not attempt or attempt.student_db_id != student_db_id:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Attempt not found",
                 "error": "invalid_attempt"
             }), 404
 
@@ -299,8 +346,30 @@ def get_question(school_slug,  attempt_id, q_index):
                 },
                 "error": "time_expired"
             }), 403
+        
+        # --------------------------------------------------
+        # Validate active quiz session
+        # --------------------------------------------------
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
 
-        # 2. Get question order
+        valid, message = validate_quiz_session(
+            attempt,
+            session_token,
+        )
+
+        if not valid:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": message,
+                "error": "invalid_quiz_session",
+            }), 409
+        
+        # --------------------------------------------------    
+        # Get question order
+        # --------------------------------------------------
         question_data = get_attempt_question_order(attempt)
         question_order = question_data["question_order"]
         total_questions = question_data["total_questions"]
@@ -411,13 +480,20 @@ def get_question(school_slug,  attempt_id, q_index):
 @api_student_bp.route("/<school_slug>/attempt/<int:attempt_id>/answer", methods=["POST"])
 def save_answer(school_slug, attempt_id):
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
 
         question_id = data.get("question_id")
         selected_option = data.get("selected_option")
 
+        if not question_id or selected_option not in ("A", "B", "C", "D"):
+            return jsonify({
+                "success": False,
+                "message": "Invalid answer data",
+                "error": "invalid_answer"
+            }), 400
+
         # -------------------------
-        # 1. Validate attempt
+        # Validate attempt
         # -------------------------
         student_db_id = get_student_identity()
 
@@ -483,9 +559,29 @@ def save_answer(school_slug, attempt_id):
                 "data": None,
                 "error": "time_expired"
             }), 403
+
+        # --------------------------------------------------
+        # Validate active quiz session
+        # --------------------------------------------------
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
+
+        valid, message = validate_quiz_session(
+            attempt,
+            session_token,
+        )
+
+        if not valid:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": message,
+                "error": "invalid_quiz_session",
+            }), 409
         
         # -------------------------
-        # 2. Validate question
+        # Validate question
         # -------------------------
         question = db.session.get(QuestionModel, question_id)
         if not question:
@@ -509,7 +605,7 @@ def save_answer(school_slug, attempt_id):
                 "error": "invalid_question"
             }), 403
         # -------------------------
-        # 3. Check existing answer
+        # Check existing answer
         # -------------------------
         answer = StudentAnswerModel.query.filter_by(
             attempt_id=attempt_id,
@@ -620,6 +716,25 @@ def submit_attempt(school_slug, attempt_id):
                 "data": None,
                 "error": "invalid_attempt",
             }), 404
+        
+        # ==================================================
+        # Lock the Attempt
+        # ==================================================
+        attempt = (
+            db.session.query(AttemptModel)
+            .filter(AttemptModel.id == attempt_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+
+        if not attempt or attempt.student_db_id != student_db_id:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Attempt not found",
+                "error": "invalid_attempt",
+            }), 404
 
         # ==================================================
         # 4. Already Submitted
@@ -651,7 +766,26 @@ def submit_attempt(school_slug, attempt_id):
                 },
                 "error": None,
             }), 200
+        
+        # --------------------------------------------------
+        # Validate session before manual submission
+        # --------------------------------------------------
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
 
+        valid, message = validate_quiz_session(
+            attempt,
+            session_token,
+        )
+
+        if not valid:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": message,
+                "error": "invalid_quiz_session",
+            }), 409
         # ==================================================
         # 6. Manual Submit
         # ==================================================
@@ -814,21 +948,70 @@ def get_result(school_slug, attempt_id):
     
 
 
-@api_student_bp.route( "/<school_slug>/attempt/<int:attempt_id>/violation", methods=["POST"])
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/violation",
+    methods=["POST"]
+)
 def report_violation(school_slug, attempt_id):
     try:
+        # --------------------------------------------------
+        # 1. Verify student identity
+        # --------------------------------------------------
+        student_db_id = get_student_identity()
 
-        attempt = resolve_attempt(attempt_id)
+        if not student_db_id:
+            return jsonify({
+                "success": False,
+                "message": "Student not authenticated",
+                "error": "student_not_authenticated"
+            }), 401
+
+        # --------------------------------------------------
+        # 2. Resolve attempt with ownership protection
+        # --------------------------------------------------
+        attempt = resolve_attempt(
+            attempt_id=attempt_id,
+            student_db_id=student_db_id,
+        )
 
         if not attempt:
             return jsonify({
                 "success": False,
                 "message": "Attempt not found",
-                "data": None,
                 "error": "invalid_attempt"
             }), 404
 
+        if attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz or school",
+                "error": "invalid_attempt"
+            }), 404
+
+        # --------------------------------------------------
+        # 3. Lock attempt row
+        # --------------------------------------------------
+        attempt = (
+            db.session.query(AttemptModel)
+            .filter(AttemptModel.id == attempt_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+
+        if not attempt or attempt.student_db_id != student_db_id:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Attempt not found",
+                "error": "invalid_attempt"
+            }), 404
+
+        # --------------------------------------------------
+        # 4. Already submitted check
+        # --------------------------------------------------
         if attempt.is_submitted:
+            db.session.rollback()
             return jsonify({
                 "success": False,
                 "message": "Exam already submitted",
@@ -838,35 +1021,69 @@ def report_violation(school_slug, attempt_id):
                 },
                 "error": "already_submitted"
             }), 403
-        
-        data = request.get_json(silent=True)
 
-        if data is None:
+        # --------------------------------------------------
+        # 5. Expiry check (auto-submit bypasses session token)
+        # --------------------------------------------------
+        if is_attempt_expired(attempt):
+            auto_submit_attempt(
+                attempt,
+                "time_expired"
+            )
 
-            raw_data = request.get_data(as_text=True)
+            return jsonify({
+                "success": False,
+                "message": "Exam time expired",
+                "data": {
+                    "expired": True,
+                    "attempt_id": attempt.id
+                },
+                "error": "time_expired"
+            }), 403
 
-            try:
-                data = json.loads(raw_data)
-            except Exception:
-                data = {}
+        # --------------------------------------------------
+        # 6. Validate active quiz session
+        # --------------------------------------------------
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
+
+        valid, message = validate_quiz_session(
+            attempt,
+            session_token,
+        )
+
+        if not valid:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": message,
+                "error": "invalid_quiz_session"
+            }), 409
+
+        # --------------------------------------------------
+        # 7. Read violation reason
+        # --------------------------------------------------
+        data = request.get_json(silent=True) or {}
 
         reason = data.get(
             "reason",
             "unknown_violation"
         )
 
-       
- 
+        # --------------------------------------------------
+        # 8. Record violation (existing logic preserved)
+        # --------------------------------------------------
         result = record_violation(
             attempt.id,
             reason
         )
-     
+
         if not result:
+            db.session.rollback()
             return jsonify({
                 "success": False,
                 "message": "Failed to record violation",
-                "data": None,
                 "error": "record_failed"
             }), 500
 
@@ -879,10 +1096,11 @@ def report_violation(school_slug, attempt_id):
                 "auto_submitted": result["auto_submitted"]
             },
             "error": None
-        })
+        }), 200
 
     except Exception:
-        logger.exception("Failed to process request")
+        db.session.rollback()
+        logger.exception("Failed to process violation")
         return jsonify({
             "success": False,
             "message": "Server error",
@@ -891,86 +1109,27 @@ def report_violation(school_slug, attempt_id):
 
 
 
-@api_student_bp.route("/<school_slug>/attempt/<int:attempt_id>/palette", methods=["GET"])
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/palette",
+    methods=["GET"]
+)
 def get_palette_state(school_slug, attempt_id):
     try:
-        attempt = resolve_attempt(attempt_id)
-
-        if not attempt:
-            return jsonify({
-                "success": False,
-                "error": "invalid_attempt",
-                "message": "Attempt not found"
-            }), 404
-
-        # Get question order
-        question_order = json.loads(attempt.question_order or "[]")
-
-        # Get all answers
-        answers = StudentAnswerModel.query.filter_by(
-            attempt_id=attempt_id
-        ).all()
-
-        answer_map = {
-            a.question_id: a.selected_option
-            for a in answers
-        }
-
-        palette = []
-
-        for idx, q_id in enumerate(question_order):
-            selected = answer_map.get(q_id)
-
-            if selected:
-                status = "answered"
-            else:
-                status = "not_answered"
-
-            palette.append({
-                "index": idx,
-                "question_id": q_id,
-                "status": status
-            })
-
-        return jsonify({
-            "success": True,
-            "data": {
-                "attempt_id": attempt.id,
-                "palette": palette,
-                "total": len(palette)
-            }
-        })
-
-    except Exception:
-        logger.exception("Failed to process request")
-        return jsonify({
-            "success": False,
-            "message": "Server error"
-        }), 500
-    
-
-
-@api_student_bp.route( "/<school_slug>/attempt/<int:attempt_id>/next", methods=["POST"],)
-def create_next_attempt(school_slug, attempt_id):
-
-    try:
-
-        # ==================================================
-        # 1. Resolve Student Identity
-        # ==================================================
+        # --------------------------------------------------
+        # 1. Verify student identity
+        # --------------------------------------------------
         student_db_id = get_student_identity()
 
         if not student_db_id:
             return jsonify({
                 "success": False,
                 "message": "Student not authenticated",
-                "data": None,
-                "error": "student_not_authenticated",
+                "error": "student_not_authenticated"
             }), 401
 
-        # ==================================================
-        # 2. Resolve Attempt (Ownership Protected)
-        # ==================================================
+        # --------------------------------------------------
+        # 2. Resolve attempt with ownership protection
+        # --------------------------------------------------
         attempt = resolve_attempt(
             attempt_id=attempt_id,
             student_db_id=student_db_id,
@@ -980,41 +1139,353 @@ def create_next_attempt(school_slug, attempt_id):
             return jsonify({
                 "success": False,
                 "message": "Attempt not found",
-                "data": None,
-                "error": "invalid_attempt",
+                "error": "invalid_attempt"
             }), 404
 
-        # ==================================================
-        # 3. Validate School
-        # ==================================================
         if attempt.exam.school.slug != school_slug:
             return jsonify({
                 "success": False,
                 "message": "Invalid quiz or school",
-                "data": None,
+                "error": "invalid_attempt"
+            }), 404
+
+        # --------------------------------------------------
+        # 3. Lock attempt row
+        # --------------------------------------------------
+        attempt = (
+            db.session.query(AttemptModel)
+            .filter(AttemptModel.id == attempt_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+
+        if not attempt or attempt.student_db_id != student_db_id:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Attempt not found",
+                "error": "invalid_attempt"
+            }), 404
+
+        # --------------------------------------------------
+        # 4. Already submitted check
+        # --------------------------------------------------
+        if attempt.is_submitted:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Exam already submitted",
+                "error": "already_submitted"
+            }), 403
+
+        # --------------------------------------------------
+        # 5. Expiry check
+        # --------------------------------------------------
+        if is_attempt_expired(attempt):
+            auto_submit_attempt(
+                attempt,
+                "time_expired"
+            )
+
+            return jsonify({
+                "success": False,
+                "message": "Exam time expired",
+                "error": "time_expired"
+            }), 403
+
+        # --------------------------------------------------
+        # 6. Validate active quiz session
+        # --------------------------------------------------
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
+
+        valid, message = validate_quiz_session(
+            attempt,
+            session_token,
+        )
+
+        if not valid:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": message,
+                "error": "invalid_quiz_session"
+            }), 409
+
+        # --------------------------------------------------
+        # 7. Get question order
+        # --------------------------------------------------
+        question_order = json.loads(
+            attempt.question_order or "[]"
+        )
+
+        # --------------------------------------------------
+        # 8. Get saved answers
+        # --------------------------------------------------
+        answers = StudentAnswerModel.query.filter_by(
+            attempt_id=attempt_id
+        ).all()
+
+        answer_map = {
+            answer.question_id: answer.selected_option
+            for answer in answers
+        }
+
+        # --------------------------------------------------
+        # 9. Build palette
+        # --------------------------------------------------
+        palette = []
+
+        for idx, question_id in enumerate(question_order):
+            selected = answer_map.get(question_id)
+
+            status = (
+                "answered"
+                if selected
+                else "not_answered"
+            )
+
+            palette.append({
+                "index": idx,
+                "question_id": question_id,
+                "status": status
+            })
+
+        response_data = {
+            "success": True,
+            "data": {
+                "attempt_id": attempt.id,
+                "palette": palette,
+                "total": len(palette)
+            }
+        }
+
+        # Release the read transaction and row lock.
+        db.session.rollback()
+
+        return jsonify(response_data), 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to fetch question palette")
+        return jsonify({
+            "success": False,
+            "message": "Server error"
+        }), 500
+    
+
+
+@api_student_bp.route("/<school_slug>/attempt/<int:attempt_id>/next", methods=["POST"],)
+def create_next_attempt(school_slug, attempt_id):
+    try:
+        # --------------------------------------------------
+        # 1. Resolve Student Identity
+        # --------------------------------------------------
+        student_db_id = get_student_identity()
+
+        if not student_db_id:
+            return jsonify({
+                "success": False,
+                "message": "Student not authenticated",
+                "error": "student_not_authenticated",
+            }), 401
+
+        # --------------------------------------------------
+        # 2. Resolve Attempt (Ownership Protected)
+        # --------------------------------------------------
+        attempt = resolve_attempt(
+            attempt_id=attempt_id,
+            student_db_id=student_db_id,
+        )
+
+        if not attempt:
+            return jsonify({
+                "success": False,
+                "message": "Attempt not found",
                 "error": "invalid_attempt",
             }), 404
 
-        # ==================================================
-        # 4. Create Next Attempt
-        # ==================================================
-        result = start_next_attempt(attempt.id)
+        # --------------------------------------------------
+        # 3. Validate School
+        # --------------------------------------------------
+        if attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz or school",
+                "error": "invalid_attempt",
+            }), 404
+
+        # --------------------------------------------------
+        # 4. Lock Previous Attempt
+        # --------------------------------------------------
+        attempt = (
+            db.session.query(AttemptModel)
+            .filter(AttemptModel.id == attempt_id)
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+
+        if not attempt or attempt.student_db_id != student_db_id:
+            db.session.rollback()
+
+            return jsonify({
+                "success": False,
+                "message": "Attempt not found",
+                "error": "invalid_attempt",
+            }), 404
+
+        # --------------------------------------------------
+        # 5. Previous Attempt Must Be Submitted
+        # --------------------------------------------------
+        if not attempt.is_submitted:
+
+            db.session.rollback()
+
+            return jsonify({
+                "success": False,
+                "message": "Complete your current quiz before starting another attempt.",
+                "error": "attempt_not_submitted",
+            }), 409
+        
+        # --------------------------------------------------
+        # 6. Verify Result viewer ownership
+        # --------------------------------------------------
+
+        viewer_token = request.headers.get(
+            "X-Result-Viewer-Token"
+        )
+
+        if not viewer_token:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "error": "result_viewer_required",
+                "message": "Result viewer session is missing. Please reopen the result."
+            }), 409
+
+        viewer_hash = hashlib.sha256(
+            viewer_token.encode("utf-8")
+        ).hexdigest()
+
+        # Lock the exam row. Registration and release use the same lock.
+        exam = (
+            ExamModel.query
+            .filter_by(id=attempt.exam_id)
+            .with_for_update()
+            .first()
+        )
+
+        if not exam:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Exam not found."
+            }), 404
+
+        now = datetime.utcnow()
+
+        active_viewers = (
+            AttemptResultViewerModel.query
+            .filter(
+                AttemptResultViewerModel.exam_id == attempt.exam_id,
+                AttemptResultViewerModel.student_db_id == student_db_id,
+                AttemptResultViewerModel.expires_at > now
+            )
+            .all()
+        )
+
+        # Only one browser may be viewing the result.
+        if len(active_viewers) != 1:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "error": "multiple_result_viewers",
+                "message": (
+                    "This result is open in another browser. "
+                    "Please close the result page on the other browser "
+                    "before starting your next attempt."
+                )
+            }), 409
+
+        # The requesting browser must own that viewer session.
+        if not hmac.compare_digest(
+            active_viewers[0].viewer_token_hash,
+            viewer_hash
+        ):
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "error": "result_viewer_mismatch",
+                "message": (
+                    "This result is active in another browser. "
+                    "Please continue from that browser."
+                )
+            }), 409
+                # --------------------------------------------------
+        # 7. Create Next Attempt Without Committing
+        # --------------------------------------------------
+        result = start_next_attempt(
+            attempt.id,
+            commit=False
+        )
 
         if isinstance(result, tuple):
             result_data, status_code = result
+            db.session.rollback()
             return jsonify(result_data), status_code
 
+        new_attempt = result["_attempt"]
+
+        # --------------------------------------------------
+        # 8. Acquire Quiz Session Before Committing
+        # --------------------------------------------------
+        session_result, session_status = _acquire_quiz_session(
+            new_attempt
+        )
+
+        if (
+            session_status >= 400
+            or not session_result.get("success")
+        ):
+            db.session.rollback()
+            return jsonify(session_result), session_status
+
+        # _acquire_quiz_session commits the new attempt
+        # and its quiz-session token together.
+
+        # --------------------------------------------------
+        # 9. Synchronize Auto-submit Cron
+        # --------------------------------------------------
+        try:
+            sync_cron_job_status()
+        except Exception:
+            logger.exception(
+                "Cron synchronization failed after starting next attempt"
+            )
+
+        # --------------------------------------------------
+        # 10. Return Attempt + Session Token
+        # --------------------------------------------------
         return jsonify({
             "success": True,
             "message": "Next attempt created successfully",
             "data": {
-                "attempt_id": result["attempt_id"],
+                "attempt_id": new_attempt.id,
+                "attempt_number": new_attempt.attempt_number,
+                "session_token": session_result["session_token"],
+                "lease_seconds": session_result.get(
+                    "lease_seconds",
+                    QUIZ_SESSION_LEASE_SECONDS
+                ),
             },
             "error": None,
         }), 201
 
     except Exception:
-
+        db.session.rollback()
         logger.exception("Failed to create next attempt")
 
         return jsonify({
@@ -1214,4 +1685,529 @@ def get_quiz_info( school_slug,  quiz_code,):
             "message": "Server error",
             "data": None,
             "error": "server_error",
+        }), 500
+    
+
+
+
+
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/session/heartbeat",
+    methods=["POST"]
+)
+def quiz_session_heartbeat(school_slug, attempt_id):
+    try:
+        student_id = get_student_identity()
+
+        if not student_id:
+            return jsonify({
+                "success": False,
+                "message": "Student session not found."
+            }), 401
+
+        attempt = resolve_attempt(
+            attempt_id,
+            student_db_id=student_id
+        )
+
+        if not attempt:
+            return jsonify({
+                "success": False,
+                "message": "Quiz attempt not found."
+            }), 404
+
+        if attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz attempt."
+            }), 404
+
+        # Check quiz deadline BEFORE renewing the session.
+        if not attempt.is_submitted and is_attempt_expired(attempt):
+            auto_submit_attempt(
+                attempt,
+                submit_reason="time_expired"
+            )
+
+            return jsonify({
+                "success": False,
+                "error": "time_expired",
+                "message": "Your quiz time has expired."
+            }), 409
+
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
+
+        result, status_code = renew_quiz_session(
+            attempt_id,
+            session_token
+        )
+
+        return jsonify(result), status_code
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Quiz session heartbeat failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Unable to renew quiz session."
+        }), 500
+
+
+
+
+
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/session/release",
+    methods=["POST"]
+)
+def quiz_session_release(school_slug, attempt_id):
+
+    try:
+        student_id = get_student_identity()
+
+        if not student_id:
+            return jsonify({
+                "success": False,
+                "message": "Student identity not found."
+            }), 401
+
+        attempt = resolve_attempt(
+            attempt_id,
+            student_db_id=student_id,
+        )
+
+        if not attempt:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz attempt."
+            }), 404
+
+        if attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz."
+            }), 404
+
+        session_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
+
+        result, status_code = release_quiz_session(
+            attempt_id,
+            session_token,
+        )
+
+        return jsonify(result), status_code
+
+    except Exception:
+        logger.exception("Quiz session release failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Unable to release quiz session."
+        }), 500
+
+
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/session/acquire",
+    methods=["POST"]
+)
+def quiz_session_acquire(school_slug, attempt_id):
+
+    try:
+        # --------------------------------------------------
+        # 1. Verify student identity
+        # --------------------------------------------------
+        student_id = get_student_identity()
+
+        if not student_id:
+            return jsonify({
+                "success": False,
+                "message": "Student identity not found."
+            }), 401
+
+        # --------------------------------------------------
+        # 2. Resolve attempt and verify ownership
+        # --------------------------------------------------
+        attempt = resolve_attempt(
+            attempt_id,
+            student_db_id=student_id,
+        )
+
+        if not attempt:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz attempt."
+            }), 404
+
+        # --------------------------------------------------
+        # 3. Verify school
+        # --------------------------------------------------
+        if attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz."
+            }), 404
+
+        # --------------------------------------------------
+        # 4. Check submission status
+        # --------------------------------------------------
+        if attempt.is_submitted:
+            return jsonify({
+                "success": False,
+                "message": "This quiz has already been submitted.",
+                "error": "already_submitted"
+            }), 409
+
+        # --------------------------------------------------
+        # 5. Check quiz expiry BEFORE acquiring session
+        # --------------------------------------------------
+        if is_attempt_expired(attempt):
+
+            auto_submit_attempt(
+                attempt,
+                "time_expired"
+            )
+
+            return jsonify({
+                "success": False,
+                "message": "Quiz time has expired.",
+                "error": "time_expired",
+                "attempt_id": attempt.id,
+            }), 409
+
+        # --------------------------------------------------
+        # 6. Acquire or renew session
+        # --------------------------------------------------
+        existing_token = request.headers.get(
+            "X-Quiz-Session-Token"
+        )
+
+        result, status_code = _acquire_quiz_session(
+            attempt,
+            existing_token=existing_token,
+        )
+
+        return jsonify(result), status_code
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Quiz session acquisition failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Unable to acquire quiz session."
+        }), 500
+
+
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/result-viewer/register",
+    methods=["POST"]
+)
+def register_result_viewer(school_slug, attempt_id):
+    try:
+        student_id = get_student_identity()
+
+        if not student_id:
+            return jsonify({
+                "success": False,
+                "message": "Student identity not found."
+            }), 401
+
+        attempt = resolve_attempt(
+            attempt_id,
+            student_db_id=student_id
+        )
+
+        if not attempt or attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz attempt."
+            }), 404
+
+        if not attempt.is_submitted:
+            return jsonify({
+                "success": False,
+                "message": "Result is not available yet."
+            }), 409
+
+        viewer_token = request.headers.get(
+            "X-Result-Viewer-Token"
+        )
+
+        if not viewer_token:
+            return jsonify({
+                "success": False,
+                "message": "Result viewer token is required."
+            }), 400
+
+        token_hash = hashlib.sha256(
+            viewer_token.encode("utf-8")
+        ).hexdigest()
+
+        # Serialize viewer registration against next-attempt creation.
+        exam = (
+            ExamModel.query
+            .filter_by(id=attempt.exam_id)
+            .with_for_update()
+            .first()
+        )
+
+        if not exam:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Exam not found."
+            }), 404
+
+        now = datetime.utcnow()
+
+        viewer = (
+            AttemptResultViewerModel.query
+            .filter_by(
+                exam_id=attempt.exam_id,
+                student_db_id=student_id,
+                viewer_token_hash=token_hash
+            )
+            .with_for_update()
+            .first()
+        )
+
+        if not viewer:
+            viewer = AttemptResultViewerModel(
+                exam_id=attempt.exam_id,
+                student_db_id=student_id,
+                viewer_token_hash=token_hash,
+                last_seen_at=now,
+                expires_at=now + timedelta(
+                    seconds=RESULT_VIEWER_LEASE_SECONDS
+                )
+            )
+            db.session.add(viewer)
+        else:
+            viewer.last_seen_at = now
+            viewer.expires_at = (
+                now + timedelta(
+                    seconds=RESULT_VIEWER_LEASE_SECONDS
+                )
+            )
+
+        db.session.flush()
+
+        active_viewers = (
+            AttemptResultViewerModel.query
+            .filter(
+                AttemptResultViewerModel.exam_id == attempt.exam_id,
+                AttemptResultViewerModel.student_db_id == student_id,
+                AttemptResultViewerModel.expires_at > now
+            )
+            .count()
+        )
+
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "active_viewers": active_viewers,
+            "lease_seconds": RESULT_VIEWER_LEASE_SECONDS
+        }), 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Result viewer registration failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Unable to register result viewer."
+        }), 500
+
+
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/result-viewer/heartbeat",
+    methods=["POST"]
+)
+def heartbeat_result_viewer(school_slug, attempt_id):
+    try:
+        student_id = get_student_identity()
+
+        if not student_id:
+            return jsonify({
+                "success": False,
+                "message": "Student identity not found."
+            }), 401
+
+        attempt = resolve_attempt(
+            attempt_id,
+            student_db_id=student_id
+        )
+
+        if not attempt or attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz attempt."
+            }), 404
+
+        if not attempt.is_submitted:
+            return jsonify({
+                "success": False,
+                "message": "Result is not available."
+            }), 409
+
+        viewer_token = request.headers.get(
+            "X-Result-Viewer-Token"
+        )
+
+        if not viewer_token:
+            return jsonify({
+                "success": False,
+                "message": "Result viewer token is required."
+            }), 400
+
+        token_hash = hashlib.sha256(
+            viewer_token.encode("utf-8")
+        ).hexdigest()
+
+        exam = (
+            ExamModel.query
+            .filter_by(id=attempt.exam_id)
+            .with_for_update()
+            .first()
+        )
+
+        if not exam:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Exam not found."
+            }), 404
+
+        viewer = (
+            AttemptResultViewerModel.query
+            .filter_by(
+                exam_id=attempt.exam_id,
+                student_db_id=student_id,
+                viewer_token_hash=token_hash
+            )
+            .with_for_update()
+            .first()
+        )
+
+        now = datetime.utcnow()
+
+        if not viewer or viewer.expires_at <= now:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "error": "result_viewer_expired",
+                "message": "Result viewer session has expired."
+            }), 409
+
+        viewer.last_seen_at = now
+        viewer.expires_at = (
+            now + timedelta(
+                seconds=RESULT_VIEWER_LEASE_SECONDS
+            )
+        )
+
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "lease_seconds": RESULT_VIEWER_LEASE_SECONDS
+        }), 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Result viewer heartbeat failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Unable to renew result viewer."
+        }), 500
+    
+
+@api_student_bp.route(
+    "/<school_slug>/attempt/<int:attempt_id>/result-viewer/release",
+    methods=["POST"]
+)
+def release_result_viewer(school_slug, attempt_id):
+    try:
+        student_id = get_student_identity()
+
+        if not student_id:
+            return jsonify({
+                "success": False,
+                "message": "Student identity not found."
+            }), 401
+
+        attempt = resolve_attempt(
+            attempt_id,
+            student_db_id=student_id
+        )
+
+        if not attempt or attempt.exam.school.slug != school_slug:
+            return jsonify({
+                "success": False,
+                "message": "Invalid quiz attempt."
+            }), 404
+
+        viewer_token = request.headers.get(
+            "X-Result-Viewer-Token"
+        )
+
+        if not viewer_token:
+            return jsonify({
+                "success": False,
+                "message": "Result viewer token is required."
+            }), 400
+
+        token_hash = hashlib.sha256(
+            viewer_token.encode("utf-8")
+        ).hexdigest()
+
+        exam = (
+            ExamModel.query
+            .filter_by(id=attempt.exam_id)
+            .with_for_update()
+            .first()
+        )
+
+        if not exam:
+            db.session.rollback()
+            return jsonify({
+                "success": False,
+                "message": "Exam not found."
+            }), 404
+
+        viewer = (
+            AttemptResultViewerModel.query
+            .filter_by(
+                exam_id=attempt.exam_id,
+                student_db_id=student_id,
+                viewer_token_hash=token_hash
+            )
+            .with_for_update()
+            .first()
+        )
+
+        if viewer:
+            db.session.delete(viewer)
+
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "released": bool(viewer)
+        }), 200
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Result viewer release failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Unable to release result viewer."
         }), 500

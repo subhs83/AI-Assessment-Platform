@@ -1,11 +1,9 @@
+
 import { useEffect } from "react";
-import API from "../api/client";
+import { examApi } from "../api/examApi";
 import { useExamStore } from "../store/examStore";
 
-export function usePalette(
-  schoolSlug,
-  attemptId
-) {
+export function usePalette(schoolSlug, attemptId) {
   const palette = useExamStore(
     (state) => state.palette
   );
@@ -15,27 +13,38 @@ export function usePalette(
   );
 
   useEffect(() => {
-    if (!attemptId) return;
+    if (!attemptId || !schoolSlug) return;
+
+    let active = true;
 
     const loadPalette = async () => {
       try {
-        const res = await API.get(
-          `/api/student/${schoolSlug}/attempt/${attemptId}/palette`
+        const res = await examApi.getPalette(
+          schoolSlug,
+          attemptId
         );
-        
+
+        if (!active) return;
+
         setPalette(
           res.data.data.palette || []
         );
+
       } catch (err) {
+        if (!active) return;
+
         console.log(
           "PALETTE ERROR:",
-          err.response?.data ||
-            err.message
+          err.response?.data || err.message
         );
       }
     };
 
     loadPalette();
+
+    return () => {
+      active = false;
+    };
   }, [
     schoolSlug,
     attemptId,

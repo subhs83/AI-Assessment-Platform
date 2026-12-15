@@ -25,6 +25,7 @@ class ExamModel(db.Model):
     index=True,
 )
     title = db.Column(db.String, nullable=False)
+    subject = db.Column(db.String(100), nullable=False, default="Other")
     
     duration_minutes = db.Column(db.Integer, nullable=False)
 

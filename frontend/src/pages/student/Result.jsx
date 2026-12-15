@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import API from "../../api/client";
+import { examApi } from "../../api/examApi";
 import { ArrowRightCircle, UserPlus, BookOpen,Target, EyeOff  } from "lucide-react";
 
 import HeroSection from "../../components/student/result/HeroSection";
@@ -17,6 +18,18 @@ import WarningBanner from "../../components/student/result/WarningBanner";
 import { useToast } from "../../components/ui/Toast";
 import { useSchoolStore } from "../../store/schoolStore";
 
+const getResultViewerToken = (attemptId) => {
+  const key = `result_viewer_token_${attemptId}`;
+
+  let token = sessionStorage.getItem(key);
+
+  if (!token) {
+    token = crypto.randomUUID();
+    sessionStorage.setItem(key, token);
+  }
+
+  return token;
+};
 
 export default function Result() {
   const { attemptId, schoolSlug } = useParams();
@@ -33,11 +46,88 @@ export default function Result() {
 
   const [openIndex, setOpenIndex] = useState(null);
   const [quizCode, setQuizCode] = useState(null);
+  const [startingNext, setStartingNext] = useState(false);
   const reviewSectionRef = useRef(null);
   const questionRefs = useRef({});
 
   const branding = useSchoolStore((s) => s.branding);
-  console.log("branding :", branding)
+
+  useEffect(() => {
+  if (!attemptId || !schoolSlug) return;
+
+  let stopped = false;
+  let intervalId = null;
+  let viewerToken = null;
+
+  const startViewerSession = async () => {
+    try {
+      viewerToken = getResultViewerToken(attemptId);
+
+      await examApi.registerResultViewer(
+        schoolSlug,
+        attemptId,
+        viewerToken
+      );
+
+      if (stopped) {
+        // Effect was cleaned up while registration was pending.
+        examApi.releaseResultViewer(
+          schoolSlug,
+          attemptId,
+          viewerToken
+        ).catch(() => {});
+        return;
+      }
+
+      const sendHeartbeat = async () => {
+        try {
+          await examApi.heartbeatResultViewer(
+            schoolSlug,
+            attemptId,
+            viewerToken
+          );
+        } catch (err) {
+          console.error(
+            "Result viewer heartbeat failed:",
+            err.response?.data || err.message
+          );
+        }
+      };
+
+      intervalId = setInterval(sendHeartbeat, 30000);
+
+    } catch (err) {
+      console.error(
+        "Result viewer registration failed:",
+        err.response?.data || err.message
+      );
+    }
+  };
+
+  startViewerSession();
+
+  return () => {
+    stopped = true;
+
+    if (intervalId) {
+      clearInterval(intervalId);
+    }
+
+    if (viewerToken) {
+      examApi.releaseResultViewer(
+        schoolSlug,
+        attemptId,
+        viewerToken
+      ).catch((err) => {
+        console.warn(
+          "Result viewer release failed:",
+          err.response?.data || err.message
+        );
+      });
+    }
+  };
+}, [schoolSlug, attemptId]);
+
   
  // const [canTakeNextAttempt, setCanTakeNextAttempt] = useState(null);
 
@@ -128,27 +218,70 @@ useEffect(() => {
 }, [schoolSlug, quizCode, showToast]);       // ✅ correct dependency
 
 
- 
+  
+// =========================
+// NEXT ATTEMPT
+// =========================
+const startNextAttempt = async () => {
+  if (startingNext || !latestAttemptRecord?.attempt_id) return;
 
-  // =========================
-  // NEXT ATTEMPT
-  // =========================
-  const startNextAttempt = async () => {
-    try {
-      const res = await API.post(
-        `/api/student/${schoolSlug}/attempt/${selectedAttempt}/next`
+  try {
+    setStartingNext(true);
+
+    const viewerToken = getResultViewerToken(attemptId);
+
+    // Create the next attempt and acquire its session in one request.
+    const res = await examApi.createNextAttempt(
+      schoolSlug,
+      latestAttemptRecord.attempt_id,
+      viewerToken
+    );
+
+    const data = res.data?.data;
+    const newAttemptId = data?.attempt_id;
+    const sessionToken = data?.session_token;
+
+    if (!newAttemptId || !sessionToken) {
+      throw new Error(
+        "The server did not return a valid quiz session."
       );
-
-      const newAttemptId = res.data.data.attempt_id;
-
-      navigate(
-        `/school/${schoolSlug}/attempt/${newAttemptId}/0`
-      );
-    } catch (err) {
-       showToast(err.response?.data?.message || "Unable to start next attempt", "error");
-       
     }
-  };
+
+    // Store the session token before navigating.
+    sessionStorage.setItem(
+      `quiz_session_token_${newAttemptId}`,
+      sessionToken
+    );
+
+    navigate(
+      `/school/${schoolSlug}/attempt/${newAttemptId}/0`,
+      { replace: true }
+    );
+
+  } catch (err) {
+    console.error("NEXT ATTEMPT ERROR:", {
+      status: err.response?.status,
+      response: err.response?.data,
+      message: err.message,
+    });
+
+    const response = err.response?.data;
+
+    const errorMessage =
+      typeof response?.message === "string"
+        ? response.message
+        : typeof response?.error === "string"
+          ? response.error
+          : typeof err.message === "string"
+            ? err.message
+            : "Unable to start next attempt.";
+
+    showToast(errorMessage, "error");
+
+  } finally {
+    setStartingNext(false);
+  }
+};
 
   // =========================
   // RESET STUDENT
@@ -195,22 +328,32 @@ useEffect(() => {
 
 
   const latestAttempt = useMemo(() => {
-  if (!attempts.length || !result) return null;
+    if (!attempts.length || !result) return null;
 
-  const latestNumber = Math.max(
-    ...attempts.map((a) => a.attempt_number)
+    const latestNumber = Math.max(
+      ...attempts.map((a) => a.attempt_number)
+    );
+
+    return {
+      attemptNumber: latestNumber,
+      maxAttempts: result.max_attempts,
+      remainingAttempts: Math.max(
+        result.max_attempts - latestNumber,
+        0
+      ),
+      canTakeNextAttempt: latestNumber < result.max_attempts,
+    };
+  }, [attempts, result]);
+
+  const latestAttemptRecord = useMemo(() => {
+  if (!attempts.length) return null;
+
+  return attempts.reduce((latest, current) =>
+    current.attempt_number > latest.attempt_number
+      ? current
+      : latest
   );
-
-  return {
-    attemptNumber: latestNumber,
-    maxAttempts: result.max_attempts,
-    remainingAttempts: Math.max(
-      result.max_attempts - latestNumber,
-      0
-    ),
-    canTakeNextAttempt: latestNumber < result.max_attempts,
-  };
-}, [attempts, result]);
+}, [attempts]);
 
 const reviewButtonLabel =
   result?.review_mode === "full_review"
@@ -401,10 +544,11 @@ const reviewButtonLabel =
           {latestAttempt?.canTakeNextAttempt ? (
             <button
               onClick={startNextAttempt}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold transition-all duration-300 hover:scale-[1.02] active:scale-95 shadow-sm hover:shadow-md"
+              disabled={startingNext}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-6 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl font-semibold transition-all duration-300"
             >
               <ArrowRightCircle className="w-5 h-5" />
-              Take Next Attempt
+              {startingNext ? "Starting Attempt..." : "Take Next Attempt"}
             </button>
           ) : (
             <div className="flex-1 px-6 py-3 rounded-xl font-medium bg-slate-100 border text-slate-500 text-center">

@@ -53,6 +53,18 @@ class AttemptModel(db.Model):
         default=False
     )
 
+     # Active quiz session management
+    quiz_session_token_hash = db.Column(
+        db.String(64),
+        nullable=True,
+    )
+
+    quiz_session_expires_at = db.Column(
+        db.DateTime,
+        nullable=True,
+        default=None,
+    )
+
     # Violation / Auto-submit tracking
     violation_count = db.Column(
         db.Integer,
