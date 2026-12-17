@@ -68,6 +68,18 @@ export default function ExamPage() {
 
   const saveStatusQuestionKey = useExamStore((state) => state.saveStatusQuestionKey);
 
+  console.log("[EXAM PAGE] Render", {
+  time: new Date().toISOString(),
+});
+
+useEffect(() => {
+  console.warn("[EXAM PAGE] MOUNTED");
+
+  return () => {
+    console.warn("[EXAM PAGE] UNMOUNTED");
+  };
+}, []);
+
   // Keep store currentIndex aligned with URL route index
   useEffect(() => {
     setIsNavigating(false);
