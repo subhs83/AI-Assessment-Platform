@@ -2,8 +2,7 @@
 
 
 import { useEffect } from "react";
-import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
-import { AnimatePresence } from "framer-motion";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
 import AndroidBackHandler from "./components/common/AndroidBackHandler";
 import AnalyticsTracker from "./components/common/AnalyticsTracker";
 import AndroidAppLinksHandler from "./components/common/AndroidAppLinksHandler";
@@ -31,7 +30,6 @@ import PublicRoutes from "./routes/PublicRoutes";
 
 
 function AppContent() {
-  const location = useLocation();
 
   return (
     <>
@@ -39,8 +37,7 @@ function AppContent() {
 
       <AnalyticsTracker />
 
-      <AnimatePresence mode="wait">
-        <Routes location={location} key={location.pathname}>
+        <Routes>
 
           {/* Public */}
           <Route path="/*" element={<PublicRoutes />} />
@@ -77,7 +74,6 @@ function AppContent() {
           />
 
         </Routes>
-      </AnimatePresence>
     </>
   );
 }
